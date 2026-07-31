@@ -249,6 +249,7 @@ export function Doctor({ onDone }: Props): React.ReactNode {
             {diagnostic.multipleInstallations.map((install, i) => (
               <Text key={i}>
                 └ {install.type} at {install.path}
+                {install.version ? ` (${install.version})` : ''}
               </Text>
             ))}
           </>

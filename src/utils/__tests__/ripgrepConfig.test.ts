@@ -5,7 +5,9 @@ import { join } from 'path'
 // Test the pure fallback function directly — no mock.module needed,
 // so this test cannot pollute other tests in the same Bun process.
 // See CLAUDE.md "Mock 使用规范" for why we avoid business-module mocking.
-const { resolveBuiltinWithFallback } = await import('../ripgrep.js')
+const { resolveBuiltinWithFallback, shouldUseEmbeddedRipgrep } = await import(
+  '../ripgrep.js'
+)
 
 // Real temp dir with a real (or removed) fake rg binary to control existsSync.
 const tmpDir = join(
@@ -71,5 +73,14 @@ describe('resolveBuiltinWithFallback', () => {
     const result = resolveBuiltinWithFallback(rgPath, null)
     expect(result.note).toContain(process.platform)
     writeFileSync(rgPath, '')
+  })
+})
+
+describe('shouldUseEmbeddedRipgrep', () => {
+  test('requires both a bundled runtime and embedded search tools', () => {
+    expect(shouldUseEmbeddedRipgrep(true, true)).toBe(true)
+    expect(shouldUseEmbeddedRipgrep(true, false)).toBe(false)
+    expect(shouldUseEmbeddedRipgrep(false, true)).toBe(false)
+    expect(shouldUseEmbeddedRipgrep(false, false)).toBe(false)
   })
 })

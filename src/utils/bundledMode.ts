@@ -11,12 +11,29 @@ export function isRunningWithBun(): boolean {
 
 /**
  * Detects if running as a Bun-compiled standalone executable.
- * This checks for embedded files which are present in compiled binaries.
+ *
+ * Bun.embeddedFiles only contains explicitly embedded assets, so it can be
+ * empty for a perfectly valid single-file executable. Bun.main points into
+ * the virtual $bunfs filesystem for every compiled executable and is therefore
+ * the primary signal. The embedded-files check remains as a compatibility
+ * fallback for older Bun releases.
  */
-export function isInBundledMode(): boolean {
+export function isBundledBunRuntime(
+  runtime:
+    | {
+        main?: string
+        embeddedFiles?: readonly unknown[]
+      }
+    | undefined,
+): boolean {
   return (
-    typeof Bun !== 'undefined' &&
-    Array.isArray(Bun.embeddedFiles) &&
-    Bun.embeddedFiles.length > 0
+    runtime !== undefined &&
+    (runtime.main?.includes('$bunfs') === true ||
+      (Array.isArray(runtime.embeddedFiles) &&
+        runtime.embeddedFiles.length > 0))
   )
+}
+
+export function isInBundledMode(): boolean {
+  return isBundledBunRuntime(typeof Bun === 'undefined' ? undefined : Bun)
 }

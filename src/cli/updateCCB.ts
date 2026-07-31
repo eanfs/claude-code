@@ -1,80 +1,96 @@
 /**
- * `ccb update` — Check and install the latest version of claude-code-best.
+ * `claudex update` — Check and install the latest version of @eanfs/claudex.
  *
- * Detection strategy:
- *  1. If `bun` is available and the current installation was done via bun → use `bun update -g`
- *  2. Otherwise → use `npm install -g`
+ * Installation source is derived from the invoked package path, not from the
+ * runtime. An npm-installed package may intentionally use a Bun shebang.
  */
 import chalk from 'chalk'
-import { execSync } from 'node:child_process'
+import { execFileSync } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
+import { isInBundledMode } from '../utils/bundledMode.js'
 import { logForDebugging } from '../utils/debug.js'
 import { distRoot } from '../utils/distRoot.js'
-import { execFileNoThrowWithCwd } from '../utils/execFileNoThrow.js'
 import { gracefulShutdown } from '../utils/gracefulShutdown.js'
 import { writeToStdout } from '../utils/process.js'
+import {
+  classifyInstallationSource,
+  findPackageRoot,
+  type InstallationSource,
+} from './updateInstallSource.js'
 
-const PACKAGE_NAME = 'claude-code-best'
+const PACKAGE_NAME = '@eanfs/claudex'
 
-function getCurrentVersion(): string {
-  // Read version from the nearest package.json (walks up from dist root)
+function readPackageVersion(packageRoot: string | null): string | null {
+  if (!packageRoot) return null
   try {
-    const pkgPath = join(distRoot, '..', 'package.json')
+    const pkgPath = join(packageRoot, 'package.json')
     if (existsSync(pkgPath)) {
-      const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8'))
-      if (pkg.version) return pkg.version
+      const pkg = JSON.parse(readFileSync(pkgPath, 'utf-8')) as {
+        version?: unknown
+      }
+      if (typeof pkg.version === 'string') return pkg.version
     }
   } catch {
-    // fallback
+    // The caller decides whether a missing version is fatal.
   }
+  return null
+}
+
+function getCurrentVersion(packageRoot: string | null): string {
+  const installedVersion = readPackageVersion(packageRoot)
+  if (installedVersion) return installedVersion
+
+  const distVersion = readPackageVersion(join(distRoot, '..'))
+  if (distVersion) return distVersion
+
   return MACRO.VERSION
 }
 
 function isCommandAvailable(cmd: string): boolean {
   try {
-    execSync(`which ${cmd} 2>/dev/null`, { stdio: 'pipe' })
+    execFileSync(cmd, ['--version'], {
+      stdio: 'ignore',
+      timeout: 5_000,
+    })
     return true
   } catch {
     return false
   }
 }
 
-/**
- * Detect whether the current installation was done via bun.
- * Checks if the binary path contains "bun" or if bun's global install dir has our package.
- */
-function isBunInstallation(): boolean {
-  // Check if the running binary is under bun's global install path
-  const execPath = process.execPath
-  if (execPath.includes('bun')) {
-    return true
-  }
-
-  // Check bun's global install directory
-  const bunGlobalDir = join(homedir(), '.bun', 'install', 'global')
-  if (existsSync(join(bunGlobalDir, 'node_modules', PACKAGE_NAME))) {
-    return true
-  }
-
-  return false
+function getInstallationSource(): InstallationSource {
+  const invokedPath = process.argv[1] || process.execPath || ''
+  const packageRoot = findPackageRoot(invokedPath)
+  return classifyInstallationSource({
+    bundled: isInBundledMode(),
+    invokedPath,
+    packageRoot,
+    homeDir: homedir(),
+    bunInstallDir: process.env.BUN_INSTALL,
+  })
 }
 
 /**
  * Get the latest version from npm registry.
  */
 async function getLatestVersion(): Promise<string | null> {
-  const result = await execFileNoThrowWithCwd(
-    'npm',
-    ['view', `${PACKAGE_NAME}@latest`, 'version', '--prefer-online'],
-    { abortSignal: AbortSignal.timeout(10_000), cwd: homedir() },
-  )
-  if (result.code !== 0) {
-    logForDebugging(`npm view failed: ${result.stderr}`)
+  try {
+    const response = await fetch(
+      'https://registry.npmjs.org/@eanfs%2fclaudex/latest',
+      { signal: AbortSignal.timeout(10_000) },
+    )
+    if (!response.ok) {
+      logForDebugging(`npm registry request failed: HTTP ${response.status}`)
+      return null
+    }
+    const metadata = (await response.json()) as { version?: unknown }
+    return typeof metadata.version === 'string' ? metadata.version : null
+  } catch (error) {
+    logForDebugging(`npm registry request failed: ${String(error)}`)
     return null
   }
-  return result.stdout.trim()
 }
 
 /**
@@ -92,15 +108,51 @@ function gte(a: string, b: string): boolean {
 }
 
 export async function updateCCB(): Promise<void> {
-  const currentVersion = getCurrentVersion()
+  const installation = getInstallationSource()
+  const currentVersion = getCurrentVersion(installation.packageRoot)
   writeToStdout(`Current version: ${currentVersion}\n`)
 
-  // Determine package manager
-  const hasBun = isCommandAvailable('bun')
-  const useBun = isBunInstallation()
-  const pkgManager = useBun && hasBun ? 'bun' : 'npm'
+  if (installation.kind === 'standalone') {
+    process.stderr.write(
+      chalk.yellow(
+        'Standalone claudex executables cannot be safely self-updated.',
+      ) + '\n',
+    )
+    process.stderr.write(
+      `Replace this binary explicitly: ${installation.invokedPath}\n`,
+    )
+    await gracefulShutdown(1)
+    return
+  }
+
+  if (
+    installation.kind === 'unknown' ||
+    !installation.packageRoot ||
+    !installation.managerRoot
+  ) {
+    process.stderr.write(
+      chalk.red('Unable to determine the active claudex installation source.') +
+        '\n',
+    )
+    process.stderr.write(`Invoked path: ${installation.invokedPath}\n`)
+    process.stderr.write(
+      'Reinstall explicitly with npm or Bun before using automatic updates.\n',
+    )
+    await gracefulShutdown(1)
+    return
+  }
+
+  const pkgManager = installation.kind
+  if (pkgManager === 'bun' && !isCommandAvailable('bun')) {
+    process.stderr.write(
+      chalk.red('Bun is required to update this installation.') + '\n',
+    )
+    await gracefulShutdown(1)
+    return
+  }
 
   writeToStdout(`Package manager: ${pkgManager}\n`)
+  writeToStdout(`Package root: ${installation.packageRoot}\n`)
   writeToStdout('Checking for updates...\n')
 
   // Get latest version
@@ -114,7 +166,9 @@ export async function updateCCB(): Promise<void> {
 
   // Already up to date?
   if (latestVersion === currentVersion || gte(currentVersion, latestVersion)) {
-    writeToStdout(chalk.green(`ccb is up to date (${currentVersion})`) + '\n')
+    writeToStdout(
+      chalk.green(`claudex is up to date (${currentVersion})`) + '\n',
+    )
     await gracefulShutdown(0)
     return
   }
@@ -126,17 +180,41 @@ export async function updateCCB(): Promise<void> {
 
   try {
     if (pkgManager === 'bun') {
-      execSync(`bun install -g ${PACKAGE_NAME}@latest`, {
+      execFileSync('bun', ['install', '-g', `${PACKAGE_NAME}@latest`], {
         stdio: 'inherit',
         cwd: homedir(),
         timeout: 120_000,
+        env: {
+          ...process.env,
+          BUN_INSTALL: installation.managerRoot,
+        },
       })
     } else {
-      execSync(`npm install -g ${PACKAGE_NAME}@latest`, {
-        stdio: 'inherit',
-        cwd: homedir(),
-        timeout: 120_000,
-      })
+      execFileSync(
+        'npm',
+        [
+          'install',
+          '-g',
+          '--prefix',
+          installation.managerRoot,
+          '--prefer-online',
+          `${PACKAGE_NAME}@latest`,
+        ],
+        {
+          stdio: 'inherit',
+          cwd: homedir(),
+          timeout: 120_000,
+        },
+      )
+    }
+
+    const installedVersion = readPackageVersion(installation.packageRoot)
+    if (installedVersion !== latestVersion) {
+      throw new Error(
+        `Active installation at ${installation.packageRoot} is still ${
+          installedVersion ?? 'unknown'
+        }; expected ${latestVersion}. Check PATH and global package prefixes.`,
+      )
     }
 
     writeToStdout(

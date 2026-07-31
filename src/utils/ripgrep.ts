@@ -8,6 +8,7 @@ import { logEvent } from 'src/services/analytics/index.js'
 import { isInBundledMode } from './bundledMode.js'
 import { logForDebugging } from './debug.js'
 import { distRoot } from './distRoot.js'
+import { hasEmbeddedSearchTools } from './embeddedTools.js'
 import { isEnvDefinedFalsy } from './envUtils.js'
 import { execFileNoThrow } from './execFileNoThrow.js'
 import { findExecutable } from './findExecutable.js'
@@ -46,7 +47,7 @@ export const getRipgrepConfig = memoize((): RipgrepConfig => {
 
   // In bundled (native) mode, ripgrep is statically compiled into bun-internal
   // and dispatches based on argv[0]. We spawn ourselves with argv0='rg'.
-  if (isInBundledMode()) {
+  if (shouldUseEmbeddedRipgrep(isInBundledMode(), hasEmbeddedSearchTools())) {
     return {
       mode: 'embedded',
       command: process.execPath,
@@ -63,6 +64,13 @@ export const getRipgrepConfig = memoize((): RipgrepConfig => {
 
   return resolveBuiltinWithFallback(command)
 })
+
+export function shouldUseEmbeddedRipgrep(
+  bundled: boolean,
+  embeddedSearchTools: boolean,
+): boolean {
+  return bundled && embeddedSearchTools
+}
 
 /**
  * Pure function: decide what to do when the builtin rg binary may be missing.

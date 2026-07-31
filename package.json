@@ -1,16 +1,16 @@
 {
-  "name": "claude-code-best",
-  "version": "2.8.4",
+  "name": "@eanfs/claudex",
+  "version": "2.8.6",
   "description": "Reverse-engineered Anthropic Claude Code CLI — interactive AI coding assistant in the terminal",
   "type": "module",
   "author": "claude-code-best <claude-code-best@proton.me>",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/claude-code-best/claude-code.git"
+    "url": "git+https://github.com/eanfs/claude-code.git"
   },
-  "homepage": "https://github.com/claude-code-best/claude-code#readme",
+  "homepage": "https://github.com/eanfs/claude-code#readme",
   "bugs": {
-    "url": "https://github.com/claude-code-best/claude-code/issues"
+    "url": "https://github.com/eanfs/claude-code/issues"
   },
   "keywords": [
     "claude",
@@ -25,6 +25,7 @@
     "bun": ">=1.3.0"
   },
   "bin": {
+    "claudex": "dist/cli-bun.js",
     "ccb": "dist/cli-node.js",
     "ccb-bun": "dist/cli-bun.js",
     "claude-code-best": "dist/cli-node.js"
@@ -45,9 +46,13 @@
     "build:vite": "vite build && bun run scripts/post-build.ts",
     "build:vite:only": "vite build",
     "build:bun": "bun run build.ts",
+    "build:claudex": "bun run scripts/build-claudex.ts",
+    "verify:release": "bun run scripts/verify-release.ts",
+    "publish:npmjs": "bun run verify:release && bun run build && bun publish --ignore-scripts --access public --registry=https://registry.npmjs.org/",
+    "deploy": "bun run publish:npmjs",
     "dev": "bun run scripts/dev.ts",
     "dev:inspect": "bun run scripts/dev-debug.ts",
-    "prepublishOnly": "bun run build:vite",
+    "prepublishOnly": "bun run build",
     "lint": "biome lint .",
     "lint:fix": "biome lint --fix .",
     "format": "biome format --write .",

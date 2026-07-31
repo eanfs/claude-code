@@ -257,6 +257,7 @@ ccb
 bun install -g .
 
 # 创建的命令：
+#   claudex        → dist/cli-bun.js
 #   ccb            → dist/cli-node.js
 #   ccb-bun        → dist/cli-bun.js
 #   claude-code-best → dist/cli-node.js

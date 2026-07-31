@@ -59,7 +59,11 @@ export type DiagnosticInfo = {
   configInstallMethod: InstallMethod | 'not set'
   autoUpdates: string
   hasUpdatePermissions: boolean | null
-  multipleInstallations: Array<{ type: string; path: string }>
+  multipleInstallations: Array<{
+    type: string
+    path: string
+    version?: string
+  }>
   warnings: Array<{ issue: string; fix: string }>
   recommendation?: string
   packageManager?: string
@@ -204,10 +208,41 @@ export function getInvokedBinary(): string {
 }
 
 async function detectMultipleInstallations(): Promise<
-  Array<{ type: string; path: string }>
+  Array<{ type: string; path: string; version?: string }>
 > {
   const fs = getFsImplementation()
-  const installations: Array<{ type: string; path: string }> = []
+  const installations: Array<{
+    type: string
+    path: string
+    version?: string
+  }> = []
+
+  const addBinaryInstallation = async (
+    type: string,
+    path: string,
+  ): Promise<boolean> => {
+    try {
+      await fs.stat(path)
+    } catch {
+      return false
+    }
+
+    if (installations.some(installation => installation.path === path)) {
+      return true
+    }
+
+    const versionResult = await execFileNoThrow(path, ['--version'], {
+      timeout: 5000,
+      preserveOutputOnError: true,
+      useCwd: false,
+    })
+    const version =
+      versionResult.code === 0
+        ? versionResult.stdout.trim().split(/\s+/)[0]
+        : undefined
+    installations.push({ type, path, ...(version ? { version } : {}) })
+    return true
+  }
 
   // Check for local installation
   const localPath = join(homedir(), '.claude', 'local')
@@ -216,9 +251,18 @@ async function detectMultipleInstallations(): Promise<
   }
 
   // Check for global npm installation
-  const packagesToCheck = ['@anthropic-ai/claude-code']
-  if (MACRO.PACKAGE_URL && MACRO.PACKAGE_URL !== '@anthropic-ai/claude-code') {
-    packagesToCheck.push(MACRO.PACKAGE_URL)
+  const packagesToCheck = [
+    { name: '@anthropic-ai/claude-code', binary: 'claude' },
+    { name: '@eanfs/claudex', binary: 'claudex' },
+  ]
+  if (
+    MACRO.PACKAGE_URL &&
+    !packagesToCheck.some(pkg => pkg.name === MACRO.PACKAGE_URL)
+  ) {
+    packagesToCheck.push({
+      name: MACRO.PACKAGE_URL,
+      binary: MACRO.PACKAGE_URL === '@eanfs/claudex' ? 'claudex' : 'claude',
+    })
   }
   const npmResult = await execFileNoThrow('npm', [
     '-g',
@@ -230,46 +274,48 @@ async function detectMultipleInstallations(): Promise<
     const npmPrefix = npmResult.stdout.trim()
     const isWindows = getPlatform() === 'windows'
 
-    // First check for active installations via bin/claude
-    // Linux / macOS have prefix/bin/claude and prefix/lib/node_modules
-    // Windows has prefix/claude and prefix/node_modules
-    const globalBinPath = isWindows
-      ? join(npmPrefix, 'claude')
-      : join(npmPrefix, 'bin', 'claude')
+    for (const { name: packageName, binary } of packagesToCheck) {
+      // Linux / macOS have prefix/bin/<binary> and prefix/lib/node_modules.
+      // Windows npm creates .cmd and .ps1 shims at the prefix root.
+      const globalBinPaths = isWindows
+        ? [
+            join(npmPrefix, `${binary}.cmd`),
+            join(npmPrefix, `${binary}.ps1`),
+            join(npmPrefix, `${binary}.exe`),
+            join(npmPrefix, binary),
+          ]
+        : [join(npmPrefix, 'bin', binary)]
 
-    let globalBinExists = false
-    try {
-      await fs.stat(globalBinPath)
-      globalBinExists = true
-    } catch {
-      // Not found
-    }
-
-    if (globalBinExists) {
-      // Check if this is actually a Homebrew cask installation, not npm-global
-      // When npm is installed via Homebrew, both can exist at /opt/homebrew/bin/claude
-      // We need to resolve the symlink to see where it actually points
-      let isCurrentHomebrewInstallation = false
-
-      try {
-        // Resolve the symlink to get the actual target
-        const realPath = await realpath(globalBinPath)
-
-        // If the symlink points to a Caskroom directory, it's a Homebrew cask
-        // Only skip it if it's the same Homebrew installation we're currently running from
-        if (realPath.includes('/Caskroom/')) {
-          isCurrentHomebrewInstallation = detectHomebrew()
+      let globalBinExists = false
+      for (const globalBinPath of globalBinPaths) {
+        try {
+          await fs.stat(globalBinPath)
+          globalBinExists = true
+        } catch {
+          continue
         }
-      } catch {
-        // If we can't resolve the symlink, include it anyway
+
+        // Check if this is actually a Homebrew cask installation, not
+        // npm-global. Only relevant to Unix `claude` symlinks.
+        let isCurrentHomebrewInstallation = false
+        if (!isCurrentHomebrewInstallation) {
+          try {
+            const realPath = await realpath(globalBinPath)
+            if (realPath.includes('/Caskroom/')) {
+              isCurrentHomebrewInstallation = detectHomebrew()
+            }
+          } catch {
+            // If the symlink cannot be resolved, include it anyway.
+          }
+        }
+
+        if (!isCurrentHomebrewInstallation) {
+          await addBinaryInstallation('npm-global', globalBinPath)
+        }
       }
 
-      if (!isCurrentHomebrewInstallation) {
-        installations.push({ type: 'npm-global', path: globalBinPath })
-      }
-    } else {
-      // If no bin/claude exists, check for orphaned packages (no bin/claude symlink)
-      for (const packageName of packagesToCheck) {
+      if (!globalBinExists) {
+        // If no binary exists, check for an orphaned package.
         const globalPackagePath = isWindows
           ? join(npmPrefix, 'node_modules', packageName)
           : join(npmPrefix, 'lib', 'node_modules', packageName)
@@ -309,6 +355,29 @@ async function detectMultipleInstallations(): Promise<
       }
     } catch {
       // Not found
+    }
+  }
+
+  // claudex supports Bun global installs and standalone binaries in addition
+  // to npm. Report all common command locations so PATH/version divergence is
+  // visible in `claudex doctor`.
+  await addBinaryInstallation(
+    'bun-global',
+    join(homedir(), '.bun', 'bin', 'claudex'),
+  )
+  await addBinaryInstallation(
+    'standalone',
+    join(homedir(), '.local', 'bin', 'claudex'),
+  )
+
+  const claudexNames =
+    getPlatform() === 'windows'
+      ? ['claudex.cmd', 'claudex.ps1', 'claudex.exe', 'claudex']
+      : ['claudex']
+  for (const pathDirectory of (process.env.PATH ?? '').split(delimiter)) {
+    if (!pathDirectory) continue
+    for (const name of claudexNames) {
+      await addBinaryInstallation('path', join(pathDirectory, name))
     }
   }
 
@@ -520,6 +589,21 @@ export async function getDoctorDiagnostic(): Promise<DiagnosticInfo> {
   const invokedBinary = getInvokedBinary()
   const multipleInstallations = await detectMultipleInstallations()
   const warnings = await detectConfigurationIssues(installationType)
+
+  const claudexInstallations = multipleInstallations.filter(installation =>
+    /[/\\]claudex(?:\.(?:cmd|ps1|exe))?$/.test(installation.path),
+  )
+  if (claudexInstallations.length > 1) {
+    warnings.push({
+      issue: `Multiple claudex installations found: ${claudexInstallations
+        .map(
+          installation =>
+            `${installation.path}${installation.version ? ` (${installation.version})` : ''}`,
+        )
+        .join(', ')}`,
+      fix: 'Run `type -a claudex` (or `where claudex` on Windows), remove the obsolete installation, then restart the shell or run `hash -r`.',
+    })
+  }
 
   // Add glob pattern warnings for Linux sandboxing
   warnings.push(...detectLinuxGlobPatternWarnings())

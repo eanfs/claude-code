@@ -44,6 +44,31 @@
 
 不用克隆仓库, 从 NPM 下载后, 直接使用
 
+### `@eanfs/claudex`
+
+```sh
+bun --version # 需要 Bun >= 1.3.0
+npm i -g @eanfs/claudex
+claudex
+```
+
+包发布在 npm 官方 Registry。`claudex` 默认通过 Bun 启动，同时保留
+`ccb`、`ccb-bun` 和 `claude-code-best` 兼容命令。
+
+如果版本不符合预期，先检查是否存在多个全局安装：
+
+```sh
+type -a claudex
+which -a claudex
+npm list -g @eanfs/claudex --depth=0
+hash -r
+```
+
+重点检查 NVM 的 npm 全局目录、`~/.bun/bin` 和
+`~/.local/bin/claudex` standalone；升级其中一个位置不会覆盖其他位置。
+
+### 公共 npm 版本
+
 ```sh
 npm i -g claude-code-best
 
@@ -57,7 +82,9 @@ ccb update # 更新到最新版本
 CLAUDE_BRIDGE_BASE_URL=https://remote-control.claude-code-best.win/ CLAUDE_BRIDGE_OAUTH_TOKEN=test-my-key ccb --remote-control # 我们有自部署的远程控制
 ```
 
-> **安装/更新失败？** 先 `npm rm -g claude-code-best` 清理旧版本，再 `npm i -g claude-code-best@latest`。仍失败则指定版本号：`npm i -g claude-code-best@<版本号>`
+> **`claudex` 安装/更新失败？** 运行 `npm rm -g @eanfs/claudex` 后重新执行
+> `npm i -g @eanfs/claudex@latest`。如果 `type -a claudex` 仍显示其他路径，
+> 需要单独更新或移走对应的 Bun global/standalone 安装。
 
 ## ⚡ 快速开始(源码版)
 
@@ -141,7 +168,51 @@ bun run build
 
 构建采用 code splitting 多文件打包（`build.ts`），产物输出到 `dist/` 目录（入口 `dist/cli.js` + 约 450 个 chunk 文件）。
 
-构建出的版本 bun 和 node 都可以启动, 你 publish 到私有源可以直接启动
+构建出的版本可以通过 Bun 或 Node.js 启动，也可以作为 npm 包发布。
+
+### 🚀 发布
+
+默认使用 Bun 完成构建和 npm 官方 Registry 发布：
+
+```bash
+bun run build
+# 先提交全部发布源文件，在当前 HEAD 创建 vX.Y.Z 标签，并推送提交和标签
+git push origin HEAD
+git push origin vX.Y.Z
+bun run deploy
+```
+
+`bun run deploy` 会拒绝脏工作区、缺少匹配版本标签的 HEAD，以及尚未推送
+到 `origin` 的提交或标签。验证通过后执行 Bun 正式构建并调用
+`bun publish`。生产发布建议直接推送版本标签，让 GitHub 发布工作流使用
+Bun 构建/打包，再由 npm 上传 tarball，以保留 provenance。`claudex` 默认
+使用 `#!/usr/bin/env bun` 入口；`ccb` 和 `claude-code-best` 继续保留
+Node.js 兼容入口。
+
+### 📦 构建 claudex 单文件二进制
+
+使用 Bun standalone executable 将运行时和依赖编译为一个名为
+`claudex` 的平台相关二进制：
+
+```bash
+# 为当前操作系统和 CPU 架构构建
+bun run build:claudex
+./dist/claudex --version
+./dist/claudex
+
+# 交叉编译到常见的 Linux x64 服务器
+bun run build:claudex -- --target bun-linux-x64-baseline
+
+# 自定义输出路径
+bun run build:claudex -- --outfile ./release/claudex
+```
+
+二进制包含 Bun 运行时，目标机器无需额外安装 Bun 或 Node.js。它仍然是
+平台相关产物：macOS、Linux、Windows 以及 x64、arm64 需要分别构建。
+Linux 旧 CPU 建议使用 `bun-linux-x64-baseline`；Windows 默认输出
+`claudex.exe`。标准单文件构建不嵌入项目定制的 ripgrep 可执行程序，
+目标机器需要在 `PATH` 中提供 `rg`。standalone 构建会固定关闭内嵌搜索
+工具和 `VOICE_MODE`；如需语音输入，请使用 npm/Bun 包安装版本。
 
 如果遇到 bug 请直接提一个 issues, 我们优先解决
 

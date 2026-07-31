@@ -21,7 +21,7 @@ const result = await Bun.build({
   outdir,
   target: 'bun',
   splitting: true,
-  sourcemap: 'linked',
+  sourcemap: process.env.BUILD_SOURCEMAP === '1' ? 'linked' : 'none',
   define: {
     ...getMacroDefines(),
     // React production mode — eliminates _debugStack Error objects
